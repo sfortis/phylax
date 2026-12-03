@@ -309,6 +309,7 @@ class FrigateAlertService : Service() {
     private fun isSocketIdle(): Boolean = when (wsState) {
         FrigateWsClient.State.DISCONNECTED,
         FrigateWsClient.State.AUTH_REQUIRED,
+        FrigateWsClient.State.CLOUDFLARE_SIGN_IN_REQUIRED,
         FrigateWsClient.State.NOT_FRIGATE_API,
         -> true
         FrigateWsClient.State.CONNECTED,
@@ -776,11 +777,9 @@ class FrigateAlertService : Service() {
                 FrigateWsClient.State.RECONNECTING -> "Reconnecting..."
                 FrigateWsClient.State.DISCONNECTED -> "Disconnected — retrying"
                 FrigateWsClient.State.AUTH_REQUIRED ->
-                    if (com.asksakis.freegate.auth.CloudflareAccess.signInRequired) {
-                        "Cloudflare sign-in needed — open Phylax and enter the emailed code"
-                    } else {
-                        "Sign-in needed — update credentials in Settings"
-                    }
+                    "Sign-in needed — update credentials in Settings"
+                FrigateWsClient.State.CLOUDFLARE_SIGN_IN_REQUIRED ->
+                    "Cloudflare Access sign-in needed. Open Phylax to sign in"
                 FrigateWsClient.State.NOT_FRIGATE_API ->
                     HaIngress.unreachableApiHint(this@FrigateAlertService, lastBaseUrl)
                         ?: "Server URL does not reach the Frigate API. Check Settings"
@@ -796,6 +795,7 @@ class FrigateAlertService : Service() {
                 }
                 FrigateWsClient.State.DISCONNECTED -> ServiceLifecycleLog.recordWsDisconnected(this@FrigateAlertService)
                 FrigateWsClient.State.AUTH_REQUIRED,
+                FrigateWsClient.State.CLOUDFLARE_SIGN_IN_REQUIRED,
                 FrigateWsClient.State.NOT_FRIGATE_API,
                 -> ServiceLifecycleLog.recordWsDisconnected(this@FrigateAlertService)
                 else -> Unit

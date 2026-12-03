@@ -1,6 +1,7 @@
 package com.asksakis.freegate.notifications
 
 import android.util.Log
+import com.asksakis.freegate.auth.CloudflareAccess
 import com.asksakis.freegate.auth.FrigateAuthManager
 import com.asksakis.freegate.utils.ClientCertManager
 import com.asksakis.freegate.utils.OkHttpClientFactory
@@ -9,6 +10,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -54,6 +57,8 @@ class FrigateWsClient(
         AUTH_REQUIRED,
         /** The URL answers with a web page instead of Frigate's WebSocket: the loop has stopped. */
         NOT_FRIGATE_API,
+        /** Cloudflare Access sent the upgrade to its login page: the loop has stopped. */
+        CLOUDFLARE_SIGN_IN_REQUIRED,
     }
 
     @Volatile private var job: Job? = null
@@ -123,7 +128,13 @@ class FrigateWsClient(
                     // so the slower ping doesn't widen the missed-alert window.
                     pingSeconds = 60,
                 ),
-            )
+            ).newBuilder()
+                // The upgrade carries the session cookies in its headers, and OkHttp keeps
+                // them on a redirect to any host, so redirects are followed here instead.
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .addInterceptor(SameHostRedirects)
+                .build()
             val req = Request.Builder()
                 .url(wsUrl)
                 .header("User-Agent", "FrigateViewer/1.0 Notifications")
@@ -138,6 +149,14 @@ class FrigateWsClient(
                     authFailures = 0
                 }
                 is Outcome.AuthFailed -> {
+                    if (outcome.cloudflareAccess) {
+                        // Only the user can renew the Access session, in the WebView. A
+                        // re-login to Frigate cannot help, and the service restarts the
+                        // loop once the WebView reports a new session.
+                        Log.w(TAG, "Cloudflare Access sign-in required; pausing")
+                        listener.onState(State.CLOUDFLARE_SIGN_IN_REQUIRED)
+                        return
+                    }
                     authFailures++
                     if (!reauthRetried) {
                         Log.w(TAG, "Handshake ${outcome.code}, forcing re-login")
@@ -221,7 +240,10 @@ class FrigateWsClient(
                 val code = response?.code ?: -1
                 Log.w(TAG, "WS failure code=$code msg=${t.message}")
                 val outcome = when {
-                    code == 401 || code == 403 -> Outcome.AuthFailed(code)
+                    code == 401 || code == 403 -> Outcome.AuthFailed(
+                        code,
+                        cloudflareAccess = response?.let(CloudflareAccess::isSignInResponse) == true,
+                    )
                     // Only a direct answer means the URL is wrong. A redirect that ends on a
                     // page is usually an expired SSO session or a captive portal, which
                     // the normal retry path handles.
@@ -303,9 +325,41 @@ class FrigateWsClient(
         return min(60_000L, 1000L * (1L shl pow))
     }
 
+    /**
+     * Follows a redirect of the upgrade only when it stays on the same host and does not
+     * drop from https to http, so the session cookies never reach another host. Any other
+     * redirect is returned unfollowed and ends the attempt like a failed handshake. A
+     * redirect to the Cloudflare Access login page is still recognised, because
+     * [CloudflareAccess.LoginRedirectInterceptor] reads the unfollowed `Location`.
+     */
+    private object SameHostRedirects : Interceptor {
+        private const val MAX_REDIRECTS = 5
+
+        override fun intercept(chain: Interceptor.Chain): Response {
+            var request = chain.request()
+            var response = chain.proceed(request)
+            repeat(MAX_REDIRECTS) {
+                val target = sameHostTarget(response) ?: return response
+                response.close()
+                request = request.newBuilder().url(target).build()
+                response = chain.proceed(request)
+            }
+            return response
+        }
+
+        private fun sameHostTarget(response: Response): HttpUrl? {
+            if (!response.isRedirect) return null
+            val from = response.request.url
+            val to = response.header("Location")?.let(from::resolve) ?: return null
+            val sameHost = to.host.equals(from.host, ignoreCase = true)
+            val downgrade = from.isHttps && !to.isHttps
+            return to.takeIf { sameHost && !downgrade }
+        }
+    }
+
     private sealed interface Outcome {
         data class Closed(val graceful: Boolean) : Outcome
-        data class AuthFailed(val code: Int) : Outcome
+        data class AuthFailed(val code: Int, val cloudflareAccess: Boolean = false) : Outcome
         /** A successful HTTP answer instead of the protocol switch: not a Frigate API URL. */
         data class NotWebSocket(val code: Int) : Outcome
         data object Failed : Outcome

@@ -137,7 +137,7 @@ class SetupFragment : Fragment(R.layout.fragment_setup) {
                 .build()
             client.newCall(request).execute().use { resp ->
                 val detail = if (com.asksakis.freegate.auth.CloudflareAccess.isSignInResponse(resp)) {
-                    "Cloudflare Access: you'll sign in with the emailed code"
+                    "Cloudflare Access: you'll sign in on the next screen"
                 } else {
                     "HTTP ${resp.code}"
                 }

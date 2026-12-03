@@ -38,7 +38,7 @@ import com.asksakis.freegate.R
  *
  * **Ringer-mode opt-out:** with the "Mute sound on vibrate" preference on,
  * playback is skipped while the ringer is VIBRATE or SILENT.
- * The notification still arrives and the channel still vibrates; only this
+ * The notification still arrives (and vibrates in vibrate mode); only this
  * out-of-band tone is dropped, because STREAM_ALARM is the one stream that
  * ringer mode does not mute.
  */

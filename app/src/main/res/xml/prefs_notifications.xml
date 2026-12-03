@@ -143,7 +143,7 @@
             android:key="notify_alerts_respect_ringer"
             android:icon="@drawable/ic_notif_volume_off"
             android:title="Mute sound on vibrate"
-            android:summary="Alerts still arrive and vibrate; only the tone is skipped."
+            android:summary="Skip the alert tone in vibrate or silent mode. The notification still arrives."
             android:defaultValue="false"
             android:dependency="notifications_enabled" />
 

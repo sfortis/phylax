@@ -1,9 +1,7 @@
 package com.asksakis.freegate.auth
 
-import android.content.Context
 import android.util.Log
 import android.webkit.CookieManager
-import com.asksakis.freegate.notifications.FrigateAlertService
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -49,15 +47,6 @@ object CloudflareAccess {
 
     private const val ACCESS_LOGIN_DOMAIN = "cloudflareaccess.com"
     private const val ACCESS_LOGIN_PATH = "/cdn-cgi/access/login"
-    private const val HTTP_SWITCHING_PROTOCOLS = 101
-
-    /**
-     * True when the most recent request was sent to the Access login page instead of
-     * Frigate. Cleared when a request that carried the Access cookie succeeds.
-     */
-    @Volatile
-    var signInRequired: Boolean = false
-        private set
 
     @Volatile
     private var lastSeenToken: String? = null
@@ -91,20 +80,18 @@ object CloudflareAccess {
         response.header(MARKER_HEADER) == MARKER_VALUE
 
     /**
-     * Call when the WebView finishes loading [url]. When a new Access cookie has appeared
-     * (the user just entered the emailed PIN), restart the alert listener so it reconnects
-     * with the cookie now, rather than staying paused on "sign-in needed" until the next
-     * five-minute health check.
+     * Call when the WebView finishes loading [url]. Returns true when a new Access cookie
+     * has appeared there (the user has just signed in), so the caller can restart the alert
+     * listener now rather than leave it paused until the next five-minute health check.
      */
-    fun onPageLoaded(context: Context, url: String?) {
-        if (url.isNullOrBlank() || isLoginPage(url)) return
-        val token = tokenFor(url) ?: return
-        if (token == lastSeenToken) return
+    fun isNewSession(url: String?): Boolean {
+        if (url.isNullOrBlank() || isLoginPage(url)) return false
+        val token = tokenFor(url) ?: return false
+        if (token == lastSeenToken) return false
         val hadToken = lastSeenToken != null
         lastSeenToken = token
-        signInRequired = false
         Log.i(TAG, if (hadToken) "Cloudflare Access session renewed" else "Cloudflare Access session found")
-        FrigateAlertService.updateForContext(context.applicationContext)
+        return true
     }
 
     /**
@@ -128,18 +115,15 @@ object CloudflareAccess {
      * gets the cookie from [WebSocketCookieInterceptor] instead.
      */
     object CookieInterceptor : Interceptor {
-        override fun intercept(chain: Interceptor.Chain): Response {
-            val response = chain.proceed(withAccessCookie(chain.request()))
-            if (response.isSuccessful) signInRequired = false
-            return response
-        }
+        override fun intercept(chain: Interceptor.Chain): Response =
+            chain.proceed(withAccessCookie(chain.request()))
     }
 
     /**
      * Application interceptor that adds `CF_Authorization` to WebSocket upgrades, which
-     * never reach [CookieInterceptor]. It runs once per call, so the header would stay on a
-     * redirect. With Access the only redirect an upgrade gets is to Cloudflare's own login
-     * page, and only once Cloudflare has already rejected the cookie.
+     * never reach [CookieInterceptor]. It runs once per call, so the header stays on every
+     * redirect of the upgrade. The notification WebSocket therefore follows only redirects
+     * that stay on the same host (see `FrigateWsClient`).
      */
     object WebSocketCookieInterceptor : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
@@ -147,9 +131,7 @@ object CloudflareAccess {
             if (!request.header("Upgrade").equals("websocket", ignoreCase = true)) {
                 return chain.proceed(request)
             }
-            val response = chain.proceed(withAccessCookie(request))
-            if (response.code == HTTP_SWITCHING_PROTOCOLS) signInRequired = false
-            return response
+            return chain.proceed(withAccessCookie(request))
         }
     }
 
@@ -164,7 +146,6 @@ object CloudflareAccess {
             val response = chain.proceed(request)
             if (!endedAtLogin(response)) return response
 
-            signInRequired = true
             Log.w(TAG, "Cloudflare Access sign-in required")
             val protocol = response.protocol
             val sentAt = response.sentRequestAtMillis

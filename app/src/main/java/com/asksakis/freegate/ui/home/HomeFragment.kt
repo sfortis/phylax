@@ -1203,9 +1203,14 @@ class HomeFragment : Fragment() {
                         // immediately so a process death before onPause doesn't force a
                         // re-login.
                         android.webkit.CookieManager.getInstance().flush()
-                        // The user may just have entered a Cloudflare Access emailed PIN:
-                        // hand the new session to the background listener straight away.
-                        context?.let { com.asksakis.freegate.auth.CloudflareAccess.onPageLoaded(it, url) }
+                        // The user may just have signed in to Cloudflare Access: hand the new
+                        // session to the background listener straight away.
+                        if (com.asksakis.freegate.auth.CloudflareAccess.isNewSession(url)) {
+                            context?.let {
+                                com.asksakis.freegate.notifications.FrigateAlertService
+                                    .updateForContext(it.applicationContext)
+                            }
+                        }
                         // Active-server swap left previous-server entries in the
                         // WebView history; flush them now that the new server's
                         // first page has loaded so the back gesture can't walk
