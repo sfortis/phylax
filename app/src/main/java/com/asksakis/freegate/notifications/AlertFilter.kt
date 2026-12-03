@@ -54,7 +54,7 @@ class AlertFilter(
             camera = camera,
             severity = if (isAlert) Severity.ALERT else Severity.DETECTION,
             labels = extractLabels(after),
-            subLabel = after.optString("sub_label").takeIf { it.isNotEmpty() && it != "null" },
+            subLabel = extractSubLabel(after),
             plate = after.optString("recognized_license_plate")
                 .takeIf { it.isNotEmpty() && it != "null" },
             zones = zones,
@@ -173,6 +173,18 @@ class AlertFilter(
     }
 
     /**
+     * The names Frigate has recognised for the objects in this review: a face, a pet named
+     * by a classification model, or a sub label set through the API. Reviews list them in
+     * `data.sub_labels`; there is no top-level `sub_label` on a review.
+     */
+    private fun extractSubLabel(after: JSONObject): String? =
+        readStringArray(after.optJSONObject("data")?.optJSONArray("sub_labels"))
+            .filter { it.isNotBlank() && it != "null" }
+            .distinct()
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString(", ")
+
+    /**
      * Reviews carry zone matches in `data.zones` (the zone names that elevated this
      * to a review). Events used `entered_zones` / `current_zones` — different schema.
      * Since we listen to reviews only now, `data.zones` is the only field that
@@ -239,7 +251,7 @@ class AlertFilter(
         val camera: String,
         val severity: Severity,
         val labels: List<String>,
-        /** Face-recognition name, "delivery" badge, etc. — shown in place of the raw label. */
+        /** Recognised names (a face, a pet from a classification model), shown in the title. */
         val subLabel: String? = null,
         /** Recognised licence plate text, if any. */
         val plate: String? = null,

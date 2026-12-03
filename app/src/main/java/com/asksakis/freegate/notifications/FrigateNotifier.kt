@@ -297,7 +297,16 @@ class FrigateNotifier(private val context: Context) {
     /** What was detected, as the notification headline names it. Also used by the last event widget. */
     fun describeSubject(alert: AlertFilter.Alert): String {
         alert.plate?.let { return "${formatObjects(alert.labels).takeIf { it != "Activity" } ?: "Car"} $it" }
-        alert.subLabel?.let { return it.replaceFirstChar { c -> c.uppercase() } }
+        alert.subLabel?.let { name ->
+            val pretty = name.replaceFirstChar { c -> c.uppercase() }
+            // A name on a person is a recognised face and says enough alone. Anything else,
+            // such as a pet named by a classification model, keeps its object type in front.
+            return if (alert.labels.isEmpty() || "person" in alert.labels) {
+                pretty
+            } else {
+                "${formatObjects(alert.labels)} · $pretty"
+            }
+        }
         val attr = alert.attributes.firstOrNull { it.isNotEmpty() }
         if (attr != null && alert.labels.isNotEmpty()) {
             return "${formatObjects(alert.labels)} with ${prettifyAttribute(attr)}"

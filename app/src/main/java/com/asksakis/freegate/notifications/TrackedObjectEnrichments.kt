@@ -187,6 +187,14 @@ class TrackedObjectEnrichments {
                     ?.takeIf { payload.optDouble("score", 0.0) >= MIN_FACE_SCORE }
                     ?.let { Update.Name(eventId, it) }
 
+                // A custom object classification model (Frigate 0.17) naming the object, for
+                // example a pet. Frigate publishes only a consensus above the model's threshold
+                // and drops its "none" class, so the name needs no score check here. Attribute
+                // models send `attribute` instead of `sub_label` and are not shown.
+                "classification" -> payload.optString("sub_label")
+                    .takeIf { isUsable(it) }
+                    ?.let { Update.Name(eventId, it) }
+
                 "lpr" -> payload.optString("plate")
                     .takeIf { isUsable(it) }
                     ?.let { Update.Plate(eventId, it) }

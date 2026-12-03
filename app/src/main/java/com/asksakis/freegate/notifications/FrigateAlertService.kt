@@ -548,6 +548,7 @@ class FrigateAlertService : Service() {
         when (type) {
             "face" -> payload.put("name", value ?: "Sakis").put("score", 0.93)
             "lpr" -> payload.put("plate", value ?: "ABC-1234")
+            "classification" -> payload.put("model", "pets").put("sub_label", value ?: "Sandy").put("score", 0.91)
             else -> payload.put(
                 "description",
                 value ?: "A person leans close to the camera, likely inspecting the doorbell.",
@@ -812,7 +813,7 @@ class FrigateAlertService : Service() {
          *
          * The same action injects a synthetic tracked-object update instead, which updates
          * the notification the debug alert posted:
-         *     --es enrich description    # description, face, lpr
+         *     --es enrich description    # description, face, lpr, classification
          *     --es value "some text"     # optional; a sensible default is used
          *     --es object 2              # optional; speaks as a second tracked object,
          *                                # which the notification should ignore
