@@ -1,12 +1,15 @@
 package com.asksakis.freegate.utils
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -102,5 +105,18 @@ class RedirectCookieGuardsTest {
 
         assertEquals(302, get(wsStyleClient, "/ws"))
         assertEquals(0, other.requestCount)
+    }
+
+    @Test
+    fun `http to https upgrade on the same host is safe on any port`() {
+        assertTrue(isSafeHop("http://frigate.lan/api".toHttpUrl(), "https://frigate.lan/api".toHttpUrl()))
+        assertTrue(isSafeHop("http://frigate.lan:8971/api".toHttpUrl(), "https://frigate.lan/api".toHttpUrl()))
+    }
+
+    @Test
+    fun `https hop to another port, a downgrade or another host is not safe`() {
+        assertFalse(isSafeHop("https://frigate.lan/api".toHttpUrl(), "https://frigate.lan:8443/api".toHttpUrl()))
+        assertFalse(isSafeHop("https://frigate.lan/api".toHttpUrl(), "http://frigate.lan/api".toHttpUrl()))
+        assertFalse(isSafeHop("http://frigate.lan/api".toHttpUrl(), "https://other.lan/api".toHttpUrl()))
     }
 }

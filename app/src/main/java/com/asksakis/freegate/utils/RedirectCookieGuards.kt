@@ -10,13 +10,16 @@ import okhttp3.Response
 // they were meant for.
 
 /**
- * True when a request may carry its cookies from [from] to [to]. The host and the port must
- * match, and the hop must not drop from https to http.
+ * True when a request may carry its cookies from [from] to [to]. The hop must stay on the
+ * same host and must not drop from https to http. It must also keep the port, except for an
+ * upgrade from http to https: server rules often move such a request to another port, and
+ * the cookies already travelled unencrypted on the http hop.
  */
-internal fun isSafeHop(from: HttpUrl, to: HttpUrl): Boolean =
-    to.host.equals(from.host, ignoreCase = true) &&
-        to.port == from.port &&
-        !(from.isHttps && !to.isHttps)
+internal fun isSafeHop(from: HttpUrl, to: HttpUrl): Boolean {
+    if (!to.host.equals(from.host, ignoreCase = true)) return false
+    if (from.isHttps && !to.isHttps) return false
+    return to.port == from.port || (!from.isHttps && to.isHttps)
+}
 
 /**
  * Network interceptor that removes the Cookie header from a redirect hop that leaves the
