@@ -122,8 +122,8 @@ object CloudflareAccess {
     /**
      * Application interceptor that adds `CF_Authorization` to WebSocket upgrades, which
      * never reach [CookieInterceptor]. It runs once per call, so the header stays on every
-     * redirect of the upgrade. The notification WebSocket therefore follows only redirects
-     * that stay on the same host (see `FrigateWsClient`).
+     * redirect of the upgrade. Only `OkHttpClientFactory.buildWebSocket` adds it, and that
+     * client follows only redirects that stay on the same host.
      */
     object WebSocketCookieInterceptor : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {

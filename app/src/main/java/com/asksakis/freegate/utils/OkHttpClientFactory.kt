@@ -78,6 +78,24 @@ object OkHttpClientFactory {
         return builder.build()
     }
 
+    /**
+     * Build a client for a WebSocket upgrade to [baseUrl]. Network interceptors never run
+     * for an upgrade, so [CrossHostCookieGuard] cannot protect its cookies, and OkHttp
+     * would keep them on a redirect to any host. This client follows only same-host
+     * redirects ([SameHostRedirects]). It is also the only client that adds the Cloudflare
+     * Access cookie to an upgrade, so a WebSocket built any other way never carries it.
+     */
+    fun buildWebSocket(
+        baseUrl: String,
+        clientCertManager: ClientCertManager,
+        timeouts: Timeouts = Timeouts(),
+    ): OkHttpClient = build(baseUrl, clientCertManager, timeouts).newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .addInterceptor(CloudflareAccess.WebSocketCookieInterceptor)
+        .addInterceptor(SameHostRedirects)
+        .build()
+
     /** Drop cached clients. Call when mTLS state (cert alias) changes. */
     fun invalidate() {
         cache.clear()
@@ -141,9 +159,10 @@ object OkHttpClientFactory {
         // Assistant interceptor so that one never sees the login redirect: it would read
         // the 401 as a stale ingress session and keep fetching new ones.
         builder.addInterceptor(CloudflareAccess.LoginRedirectInterceptor)
-        builder.addInterceptor(CloudflareAccess.WebSocketCookieInterceptor)
         // Home Assistant panel URLs: rewrite to ingress and add the session cookie (#25).
         builder.addInterceptor(HaIngress.interceptor(clientCertManager.appContext))
+        // Keep the session cookies that callers set on the host they asked for.
+        builder.addNetworkInterceptor(CrossHostCookieGuard)
         builder.addNetworkInterceptor(HaIngress.cookieGuard(clientCertManager.appContext))
         builder.addNetworkInterceptor(CloudflareAccess.CookieInterceptor)
 

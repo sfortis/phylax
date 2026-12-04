@@ -10,8 +10,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import okhttp3.HttpUrl
-import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -116,7 +114,7 @@ class FrigateWsClient(
 
             val wsUrl = wsUrlFor(baseUrl)
             val cookie = authManager.getCookieHeader(baseUrl).orEmpty()
-            val client = OkHttpClientFactory.build(
+            val client = OkHttpClientFactory.buildWebSocket(
                 baseUrl,
                 clientCertManager,
                 OkHttpClientFactory.Timeouts(
@@ -128,13 +126,7 @@ class FrigateWsClient(
                     // so the slower ping doesn't widen the missed-alert window.
                     pingSeconds = 60,
                 ),
-            ).newBuilder()
-                // The upgrade carries the session cookies in its headers, and OkHttp keeps
-                // them on a redirect to any host, so redirects are followed here instead.
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .addInterceptor(SameHostRedirects)
-                .build()
+            )
             val req = Request.Builder()
                 .url(wsUrl)
                 .header("User-Agent", "FrigateViewer/1.0 Notifications")
@@ -323,38 +315,6 @@ class FrigateWsClient(
     private fun backoffMs(attempt: Int): Long {
         val pow = min(attempt, 6) // cap at 64s
         return min(60_000L, 1000L * (1L shl pow))
-    }
-
-    /**
-     * Follows a redirect of the upgrade only when it stays on the same host and does not
-     * drop from https to http, so the session cookies never reach another host. Any other
-     * redirect is returned unfollowed and ends the attempt like a failed handshake. A
-     * redirect to the Cloudflare Access login page is still recognised, because
-     * [CloudflareAccess.LoginRedirectInterceptor] reads the unfollowed `Location`.
-     */
-    private object SameHostRedirects : Interceptor {
-        private const val MAX_REDIRECTS = 5
-
-        override fun intercept(chain: Interceptor.Chain): Response {
-            var request = chain.request()
-            var response = chain.proceed(request)
-            repeat(MAX_REDIRECTS) {
-                val target = sameHostTarget(response) ?: return response
-                response.close()
-                request = request.newBuilder().url(target).build()
-                response = chain.proceed(request)
-            }
-            return response
-        }
-
-        private fun sameHostTarget(response: Response): HttpUrl? {
-            if (!response.isRedirect) return null
-            val from = response.request.url
-            val to = response.header("Location")?.let(from::resolve) ?: return null
-            val sameHost = to.host.equals(from.host, ignoreCase = true)
-            val downgrade = from.isHttps && !to.isHttps
-            return to.takeIf { sameHost && !downgrade }
-        }
     }
 
     private sealed interface Outcome {
