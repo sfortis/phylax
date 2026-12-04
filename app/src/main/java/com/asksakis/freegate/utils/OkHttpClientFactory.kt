@@ -82,8 +82,8 @@ object OkHttpClientFactory {
      * Build a client for a WebSocket upgrade to [baseUrl]. Network interceptors never run
      * for an upgrade, so [CrossHostCookieGuard] cannot protect its cookies, and OkHttp
      * would keep them on a redirect to any host. This client follows only same-host
-     * redirects ([SameHostRedirects]). It is also the only client that adds the Cloudflare
-     * Access cookie to an upgrade, so a WebSocket built any other way never carries it.
+     * redirects ([SameHostRedirects]) and adds the Cloudflare Access cookie to the upgrade.
+     * A WebSocket built with [build] never carries that cookie.
      */
     fun buildWebSocket(
         baseUrl: String,

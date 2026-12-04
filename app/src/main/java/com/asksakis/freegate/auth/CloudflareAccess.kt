@@ -122,8 +122,9 @@ object CloudflareAccess {
     /**
      * Application interceptor that adds `CF_Authorization` to WebSocket upgrades, which
      * never reach [CookieInterceptor]. It runs once per call, so the header stays on every
-     * redirect of the upgrade. Only `OkHttpClientFactory.buildWebSocket` adds it, and that
-     * client follows only redirects that stay on the same host.
+     * redirect of the upgrade. Only clients that never follow a redirect to another host
+     * add it: `OkHttpClientFactory.buildWebSocket` and the Home Assistant WebSocket client
+     * in `HaIngress`.
      */
     object WebSocketCookieInterceptor : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {

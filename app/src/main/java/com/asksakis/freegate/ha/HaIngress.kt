@@ -2,6 +2,7 @@ package com.asksakis.freegate.ha
 
 import android.content.Context
 import androidx.preference.PreferenceManager
+import com.asksakis.freegate.auth.CloudflareAccess
 import com.asksakis.freegate.utils.ClientCertManager
 import com.asksakis.freegate.utils.OkHttpClientFactory
 
@@ -79,7 +80,15 @@ object HaIngress {
         return HaIngressSessions(
             tokens = HaTokenStore.getInstance(appContext).asTokenSource(),
             authClientFor = { origin -> HaAuthClient(clientFor(origin)) },
-            webSocketClientFor = { origin -> HaWebSocketClient(clientFor(origin)) },
+            // A Home Assistant behind Cloudflare Access needs the Access cookie on the
+            // upgrade. It is safe here because this client never follows a redirect.
+            webSocketClientFor = { origin ->
+                HaWebSocketClient(
+                    clientFor(origin).newBuilder()
+                        .addInterceptor(CloudflareAccess.WebSocketCookieInterceptor)
+                        .build(),
+                )
+            },
         )
     }
 

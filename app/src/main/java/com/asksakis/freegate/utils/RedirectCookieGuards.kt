@@ -9,9 +9,14 @@ import okhttp3.Response
 // redirect leaves the host. The two interceptors below keep session cookies on the host
 // they were meant for.
 
-/** True when a request may carry its cookies from [from] to [to]: same host, no https to http. */
+/**
+ * True when a request may carry its cookies from [from] to [to]. The host and the port must
+ * match, and the hop must not drop from https to http.
+ */
 internal fun isSafeHop(from: HttpUrl, to: HttpUrl): Boolean =
-    to.host.equals(from.host, ignoreCase = true) && !(from.isHttps && !to.isHttps)
+    to.host.equals(from.host, ignoreCase = true) &&
+        to.port == from.port &&
+        !(from.isHttps && !to.isHttps)
 
 /**
  * Network interceptor that removes the Cookie header from a redirect hop that leaves the

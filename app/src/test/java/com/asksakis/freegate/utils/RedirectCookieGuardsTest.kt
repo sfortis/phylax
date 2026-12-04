@@ -11,8 +11,9 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * The two servers listen on the same machine but are reached under different host names
- * (`localhost` and `127.0.0.1`), which OkHttp treats as different hosts.
+ * The two servers listen on the same machine on different ports. The tests for another host
+ * reach the second server as `127.0.0.1` and the origin as `localhost`, which OkHttp treats
+ * as different hosts.
  */
 class RedirectCookieGuardsTest {
 
@@ -65,6 +66,24 @@ class RedirectCookieGuardsTest {
         assertEquals(200, get(httpClient, "/api/stats"))
         origin.takeRequest()
         assertEquals("frigate_token=secret", origin.takeRequest().getHeader("Cookie"))
+    }
+
+    @Test
+    fun `cookie is removed on a redirect to another port of the same host`() {
+        origin.enqueue(redirectTo(other.url("/landing").newBuilder().host("localhost").build().toString()))
+        other.enqueue(MockResponse())
+
+        assertEquals(200, get(httpClient, "/api/stats"))
+        origin.takeRequest()
+        assertNull(other.takeRequest().getHeader("Cookie"))
+    }
+
+    @Test
+    fun `redirect to another port of the same host is not followed`() {
+        origin.enqueue(redirectTo(other.url("/ws").newBuilder().host("localhost").build().toString()))
+
+        assertEquals(302, get(wsStyleClient, "/ws"))
+        assertEquals(0, other.requestCount)
     }
 
     @Test
