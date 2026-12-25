@@ -351,9 +351,8 @@ class HomeFragment : Fragment() {
             }
             val ok = authManager.ensureLoggedIn(baseUrl)
             if (!ok) {
-                Log.w(TAG, "Pre-login failed; letting the observer load the login form")
+                Log.w(TAG, "Pre-login failed; loading the current address instead")
                 suppressInitialLoad = false
-                hideConnectingOverlay()
                 triggerDeferredInitialLoad()
                 return@launch
             }
@@ -586,10 +585,8 @@ class HomeFragment : Fragment() {
     /** Nudge the URL observer so a staged URL actually loads after we unblock it. */
     private fun triggerDeferredInitialLoad() {
         val url = networkUtils.currentUrl.value ?: return
-        val web = _binding?.webView ?: return
         Log.d(TAG, "Fallback initial load: $url")
-        web.loadUrl(viewUrl(url))
-        currentLoadedUrl = url
+        loadUrlWithConnectivityCheck(viewUrl(url))
     }
 
     private fun resolveBaseUrlForLogin(): String? = networkUtils.bestKnownBaseUrl()
@@ -767,8 +764,15 @@ class HomeFragment : Fragment() {
     /**
      * Load URL with connectivity check - enhanced with exponential backoff
      * Used for non-critical URL changes (fragments, same-base URLs)
+     *
+     * [endpoint] is the one [url] belongs to. A retry passes on the endpoint of the first
+     * call, because the current one can change during the backoff.
      */
-    private fun loadUrlWithConnectivityCheck(url: String, retryCount: Int = 0) {
+    private fun loadUrlWithConnectivityCheck(
+        url: String,
+        retryCount: Int = 0,
+        endpoint: NetworkUtils.ResolvedEndpoint? = currentEndpoint,
+    ) {
         // Guard against races where the fragment view isn't attached yet (cold-start
         // observer fire, pending-drain recursion after renderer recovery). Without the
         // early exit we log "Binding is null, cannot load URL" and leave urlLoadInProgress
@@ -800,9 +804,8 @@ class HomeFragment : Fragment() {
         // Internal endpoints don't need NET_CAPABILITY_VALIDATED — home WiFi may have no
         // upstream Internet and Frigate still works on the LAN. Use the endpoint captured
         // when we last dispatched the observer so URL and isInternal stay consistent.
-        val resolved = currentEndpoint
         val treatAsInternal = when {
-            resolved?.url == url -> resolved.isInternal
+            endpoint?.url == url -> endpoint.isInternal
             else -> UrlUtils.isPrivateIpUrl(url)
         }
         val networkReady = if (treatAsInternal) {
@@ -819,13 +822,13 @@ class HomeFragment : Fragment() {
 
         _binding?.let { safeBinding ->
             if (networkReady) {
-                viewLifecycleOwner.lifecycleScope.launch { loadWithSession(url, resolved) }
+                viewLifecycleOwner.lifecycleScope.launch { loadWithSession(url, endpoint) }
             } else if (retryCount < 3) {
                 val backoffTime = 1000L * (1L shl retryCount) // 1s, 2s, 4s
                 Log.d(TAG, "Scheduling retry #${retryCount + 1} in ${backoffTime}ms for $url")
                 safeBinding.webView.postDelayed({
                     if (_binding != null && isAdded) {
-                        loadUrlWithConnectivityCheck(url, retryCount + 1)
+                        loadUrlWithConnectivityCheck(url, retryCount + 1, endpoint)
                     } else {
                         urlLoadInProgress = false
                     }
@@ -837,7 +840,7 @@ class HomeFragment : Fragment() {
                 }
                 pendingEndpoint?.let { queued ->
                     pendingEndpoint = null
-                    if (queued.url != url || queued.isInternal != (resolved?.isInternal ?: false)) {
+                    if (queued.url != url || queued.isInternal != (endpoint?.isInternal ?: false)) {
                         Log.d(TAG, "Draining pending endpoint after max-retry failure: $queued")
                         loadUrlWithConnectivityCheck(queued.url)
                     }
@@ -1357,7 +1360,12 @@ class HomeFragment : Fragment() {
                                                 .getInstance(requireContext())
                                                 .getActive()?.name
                                         )
-                                        loadUrlWithConnectivityCheck(failedUrl)
+                                        // Not through the network check: it can drop the request
+                                        // and leave the user on the spinner.
+                                        urlLoadInProgress = true
+                                        viewLifecycleOwner.lifecycleScope.launch {
+                                            loadWithSession(failedUrl, currentEndpoint)
+                                        }
                                     },
                                 )
                             }

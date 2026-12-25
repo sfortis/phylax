@@ -1,6 +1,7 @@
 package com.asksakis.freegate.auth
 
 import kotlinx.coroutines.sync.Mutex
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -25,8 +26,13 @@ internal class LoginState(private val now: () -> Long) {
         this.token = token
     }
 
-    fun refused() {
-        refusedAtMs = now()
+    /**
+     * Records why a login failed. An unreachable server ([IOException]) has refused nothing.
+     * Right after a network switch the first attempt often fails that way, and a cooldown
+     * here would send the page load that follows to the login form.
+     */
+    fun failed(cause: Throwable) {
+        if (cause !is IOException) refusedAtMs = now()
     }
 
     fun isFresh(): Boolean = token != null && now() - issuedAtMs < TOKEN_REFRESH_AFTER_MS

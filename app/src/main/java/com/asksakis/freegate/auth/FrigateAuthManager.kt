@@ -13,7 +13,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.IOException
 import java.net.URL
 
 /**
@@ -62,10 +61,7 @@ class FrigateAuthManager private constructor(context: Context) {
                 runCatching { performLogin(baseUrl) }
                     .onSuccess { login.succeeded(it) }
                     .onFailure { e ->
-                        // An unreachable server has refused nothing. Right after a network
-                        // switch the first attempt often fails that way, and a cooldown here
-                        // would send the page load that follows to the login form.
-                        if (e !is IOException) login.refused()
+                        login.failed(e)
                         Log.e(TAG, "Frigate login failed: ${e.message}")
                     }
                     .isSuccess
@@ -126,7 +122,13 @@ class FrigateAuthManager private constructor(context: Context) {
             .toString()
             .toRequestBody(JSON_MEDIA)
 
-        val client = OkHttpClientFactory.build(baseUrl, clientCertManager)
+        // The page load waits for this call, so an address that drops packets must fail fast.
+        // Reading gets longer: Frigate hashes the password, which is slow on a small server.
+        val client = OkHttpClientFactory.build(
+            baseUrl,
+            clientCertManager,
+            OkHttpClientFactory.Timeouts(connectSeconds = 5, readSeconds = 10),
+        )
         val req = Request.Builder()
             .url(loginUrl)
             .post(body)
@@ -141,7 +143,10 @@ class FrigateAuthManager private constructor(context: Context) {
                 ?: error("No frigate_token in Set-Cookie")
             val token = parseCookieValue(raw, "frigate_token")
                 ?: error("frigate_token Set-Cookie line couldn't be parsed: $raw")
-            installCookie(baseUrl, raw)
+            // CookieManager can throw while the system WebView package is being updated. The
+            // token is still good for the background callers.
+            runCatching { installCookie(baseUrl, raw) }
+                .onFailure { Log.w(TAG, "WebView cookie store unavailable: ${it.message}") }
             return token
         }
     }

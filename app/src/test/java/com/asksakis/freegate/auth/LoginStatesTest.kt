@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 class LoginStatesTest {
@@ -23,7 +24,7 @@ class LoginStatesTest {
 
     @Test
     fun `a refused login on one address does not delay the other`() {
-        logins[INTERNAL].refused()
+        logins[INTERNAL].failed(REFUSED)
 
         assertTrue(logins[INTERNAL].isCoolingDown())
         assertFalse(logins[EXTERNAL].isCoolingDown())
@@ -48,19 +49,26 @@ class LoginStatesTest {
 
     @Test
     fun `the cooldown ends after a minute or with a successful login`() {
-        logins[INTERNAL].refused()
+        logins[INTERNAL].failed(REFUSED)
         clock += TimeUnit.MINUTES.toMillis(1)
         assertFalse(logins[INTERNAL].isCoolingDown())
 
-        logins[INTERNAL].refused()
+        logins[INTERNAL].failed(REFUSED)
         logins[INTERNAL].succeeded("token")
         assertFalse(logins[INTERNAL].isCoolingDown())
     }
 
     @Test
+    fun `an unreachable server does not start the cooldown`() {
+        logins[EXTERNAL].failed(SocketTimeoutException("connect timed out"))
+
+        assertFalse(logins[EXTERNAL].isCoolingDown())
+    }
+
+    @Test
     fun `clear forgets every address`() {
         logins[INTERNAL].succeeded("token")
-        logins[EXTERNAL].refused()
+        logins[EXTERNAL].failed(REFUSED)
 
         logins.clear()
 
@@ -71,5 +79,6 @@ class LoginStatesTest {
     private companion object {
         const val INTERNAL = "https://192.168.1.10:8971"
         const val EXTERNAL = "https://frigate.example.com"
+        val REFUSED = IllegalStateException("Login HTTP 401")
     }
 }
