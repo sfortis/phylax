@@ -351,9 +351,8 @@ class HomeFragment : Fragment() {
             }
             val ok = authManager.ensureLoggedIn(baseUrl)
             if (!ok) {
-                Log.w(TAG, "Pre-login failed; letting the observer load the login form")
+                Log.w(TAG, "Pre-login failed; loading the current address instead")
                 suppressInitialLoad = false
-                hideConnectingOverlay()
                 triggerDeferredInitialLoad()
                 return@launch
             }
@@ -586,10 +585,8 @@ class HomeFragment : Fragment() {
     /** Nudge the URL observer so a staged URL actually loads after we unblock it. */
     private fun triggerDeferredInitialLoad() {
         val url = networkUtils.currentUrl.value ?: return
-        val web = _binding?.webView ?: return
         Log.d(TAG, "Fallback initial load: $url")
-        web.loadUrl(viewUrl(url))
-        currentLoadedUrl = url
+        loadUrlWithConnectivityCheck(viewUrl(url))
     }
 
     private fun resolveBaseUrlForLogin(): String? = networkUtils.bestKnownBaseUrl()
@@ -686,20 +683,7 @@ class HomeFragment : Fragment() {
                 return@observe
             }
 
-            // On the very first load (no page yet), honour a pending notification
-            // deep-link. For credentialed users primeFrigateSessionAsync owns this and the
-            // initial load here is suppressed (early-return above); but for no-auth Frigate
-            // the initial load comes through this observer, so without this they'd land on
-            // the home page instead of the tapped review. Consumed once, so reloads are
-            // unaffected.
-            val urlToLoad = if (currentLoadedUrl == null) {
-                com.asksakis.freegate.notifications.DeepLinkRouter.consumePending()
-                    ?.let { resolveDeepLinkTarget(url.trimEnd('/'), it) } ?: viewUrl(url)
-            } else {
-                viewUrl(url)
-            }
-            if (urlToLoad != url) Log.d(TAG, "Initial load redirected to deep-link: $urlToLoad")
-            loadUrlWithConnectivityCheck(urlToLoad)
+            loadUrlWithConnectivityCheck(viewUrl(url))
         }
 
         // Mode switches (same URL, different isInternal) are detected by the endpoint
@@ -780,8 +764,15 @@ class HomeFragment : Fragment() {
     /**
      * Load URL with connectivity check - enhanced with exponential backoff
      * Used for non-critical URL changes (fragments, same-base URLs)
+     *
+     * [endpoint] is the one [url] belongs to. A retry passes on the endpoint of the first
+     * call, because the current one can change during the backoff.
      */
-    private fun loadUrlWithConnectivityCheck(url: String, retryCount: Int = 0) {
+    private fun loadUrlWithConnectivityCheck(
+        url: String,
+        retryCount: Int = 0,
+        endpoint: NetworkUtils.ResolvedEndpoint? = currentEndpoint,
+    ) {
         // Guard against races where the fragment view isn't attached yet (cold-start
         // observer fire, pending-drain recursion after renderer recovery). Without the
         // early exit we log "Binding is null, cannot load URL" and leave urlLoadInProgress
@@ -813,9 +804,8 @@ class HomeFragment : Fragment() {
         // Internal endpoints don't need NET_CAPABILITY_VALIDATED — home WiFi may have no
         // upstream Internet and Frigate still works on the LAN. Use the endpoint captured
         // when we last dispatched the observer so URL and isInternal stay consistent.
-        val resolved = currentEndpoint
         val treatAsInternal = when {
-            resolved?.url == url -> resolved.isInternal
+            endpoint?.url == url -> endpoint.isInternal
             else -> UrlUtils.isPrivateIpUrl(url)
         }
         val networkReady = if (treatAsInternal) {
@@ -832,32 +822,13 @@ class HomeFragment : Fragment() {
 
         _binding?.let { safeBinding ->
             if (networkReady) {
-                safeBinding.webView.loadUrl(url)
-                currentLoadedUrl = url
-                currentLoadedEndpoint = resolved ?: currentLoadedEndpoint
-                Log.d(TAG, "Loading URL: $url")
-                urlLoadInProgress = false
-                // We just fired a load — any pending "reload when validation succeeds"
-                // is redundant now. Clearing it prevents a double load when a mode-switch
-                // arm collides with the validation SUCCESS callback milliseconds later.
-                reloadOnValidationSuccess = false
-                // Drain any endpoint queued while this load was running — key on either
-                // URL or mode difference so a same-URL mode flip isn't swallowed.
-                pendingEndpoint?.let { queued ->
-                    pendingEndpoint = null
-                    val different = queued.url != url ||
-                        queued.isInternal != (resolved?.isInternal ?: queued.isInternal)
-                    if (different) {
-                        Log.d(TAG, "Draining pending endpoint after load: $queued")
-                        loadUrlWithConnectivityCheck(queued.url)
-                    }
-                }
+                viewLifecycleOwner.lifecycleScope.launch { loadWithSession(url, endpoint) }
             } else if (retryCount < 3) {
                 val backoffTime = 1000L * (1L shl retryCount) // 1s, 2s, 4s
                 Log.d(TAG, "Scheduling retry #${retryCount + 1} in ${backoffTime}ms for $url")
                 safeBinding.webView.postDelayed({
                     if (_binding != null && isAdded) {
-                        loadUrlWithConnectivityCheck(url, retryCount + 1)
+                        loadUrlWithConnectivityCheck(url, retryCount + 1, endpoint)
                     } else {
                         urlLoadInProgress = false
                     }
@@ -869,7 +840,7 @@ class HomeFragment : Fragment() {
                 }
                 pendingEndpoint?.let { queued ->
                     pendingEndpoint = null
-                    if (queued.url != url || queued.isInternal != (resolved?.isInternal ?: false)) {
+                    if (queued.url != url || queued.isInternal != (endpoint?.isInternal ?: false)) {
                         Log.d(TAG, "Draining pending endpoint after max-retry failure: $queued")
                         loadUrlWithConnectivityCheck(queued.url)
                     }
@@ -881,6 +852,47 @@ class HomeFragment : Fragment() {
         // triggered because the `let` block sometimes returns Unit-masked-as-null.
     }
     
+    /**
+     * Load [url] once the app has a Frigate session on that address. The WebView sends the
+     * session cookie only to the host that set it, so after a switch between the internal and
+     * the external URL Frigate would answer with its login form. A failed login still loads
+     * the page: the server may not need one, and if it does the user can sign in there.
+     *
+     * An endpoint that changes while the login runs waits in [pendingEndpoint].
+     */
+    private suspend fun loadWithSession(url: String, endpoint: NetworkUtils.ResolvedEndpoint?) {
+        if (endpoint != null) {
+            com.asksakis.freegate.auth.FrigateAuthManager.getInstance(requireContext())
+                .ensureLoggedIn(endpoint.url)
+        }
+        val web = _binding?.webView ?: return
+        // A notification can be tapped before the first page or while the login ran.
+        val target = endpoint?.let {
+            com.asksakis.freegate.notifications.DeepLinkRouter.consumePending()
+                ?.let { pending -> resolveDeepLinkTarget(it.url.trimEnd('/'), pending) }
+        } ?: url
+        web.loadUrl(target)
+        currentLoadedUrl = target
+        currentLoadedEndpoint = endpoint ?: currentLoadedEndpoint
+        Log.d(TAG, "Loading URL: $target")
+        urlLoadInProgress = false
+        // We just fired a load — any pending "reload when validation succeeds"
+        // is redundant now. Clearing it prevents a double load when a mode-switch
+        // arm collides with the validation SUCCESS callback milliseconds later.
+        reloadOnValidationSuccess = false
+        // Drain any endpoint queued while this load was running — key on either
+        // URL or mode difference so a same-URL mode flip isn't swallowed.
+        pendingEndpoint?.let { queued ->
+            pendingEndpoint = null
+            val different = queued.url != endpoint?.url ||
+                queued.isInternal != endpoint?.isInternal
+            if (different) {
+                Log.d(TAG, "Draining pending endpoint after load: $queued")
+                loadUrlWithConnectivityCheck(viewUrl(queued.url))
+            }
+        }
+    }
+
     private fun setupFileChooserLauncher() {
         fileChooserLauncher = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
@@ -1348,7 +1360,12 @@ class HomeFragment : Fragment() {
                                                 .getInstance(requireContext())
                                                 .getActive()?.name
                                         )
-                                        view.loadUrl(failedUrl)
+                                        // Not through the network check: it can drop the request
+                                        // and leave the user on the spinner.
+                                        urlLoadInProgress = true
+                                        viewLifecycleOwner.lifecycleScope.launch {
+                                            loadWithSession(failedUrl, currentEndpoint)
+                                        }
                                     },
                                 )
                             }
@@ -1584,6 +1601,10 @@ class HomeFragment : Fragment() {
     
     override fun onDestroyView() {
         haTokenCapture.cancel()
+        // A load that was waiting for its login ends with the view. The next view gets the
+        // latest endpoint from the observer, so a queued one would only be stale.
+        urlLoadInProgress = false
+        pendingEndpoint = null
         // Clean up fullscreen mode if active (the player view is attached to the
         // window decor, so remove it from there).
         if (customView != null) {
@@ -2029,7 +2050,8 @@ class HomeFragment : Fragment() {
         // credentialed pre-login path and so left no-auth users' warm taps stranded on
         // the home page. Resolve the base URL *before* consuming so a transient null
         // currentUrl can't swallow the pending target without navigating.
-        if (currentLoadedUrl != null) {
+        // A load that is still logging in consumes the target itself once it is done.
+        if (currentLoadedUrl != null && !urlLoadInProgress) {
             val web = _binding?.webView
             val base = networkUtils.currentUrl.value?.takeIf { it.isNotBlank() }?.trimEnd('/')
             if (web != null && base != null) {
