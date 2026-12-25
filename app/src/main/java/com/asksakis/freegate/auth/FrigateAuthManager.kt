@@ -6,7 +6,6 @@ import android.webkit.CookieManager
 import com.asksakis.freegate.utils.ClientCertManager
 import com.asksakis.freegate.utils.OkHttpClientFactory
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -14,8 +13,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URL
-import java.util.concurrent.TimeUnit
 
 /**
  * Authenticates against Frigate's `/api/login` and distributes the resulting
@@ -29,12 +28,7 @@ class FrigateAuthManager private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val credentials = CredentialsStore.getInstance(appContext)
     private val clientCertManager = ClientCertManager.getInstance(appContext)
-    private val mutex = Mutex()
-
-    @Volatile private var cachedToken: String? = null
-    @Volatile private var rawSetCookie: String? = null
-    @Volatile private var tokenIssuedAtMs: Long = 0L
-    @Volatile private var lastLoginFailureMs: Long = 0L
+    private val logins = LoginStates()
 
     /**
      * Ensure a fresh token exists for [baseUrl]. Returns true on success. Forces a
@@ -52,9 +46,10 @@ class FrigateAuthManager private constructor(context: Context) {
                 Log.d(TAG, "No credentials configured; proceeding without login")
                 return@withContext true
             }
-            mutex.withLock {
-                if (!force && isCurrentlyFresh()) return@withLock true
-                if (!force && isInFailureCooldown()) {
+            val login = logins[baseUrl]
+            login.mutex.withLock {
+                if (!force && login.isFresh()) return@withLock true
+                if (!force && login.isCoolingDown()) {
                     // A deployment whose auth is done by a reverse proxy has no working
                     // /api/login, so every caller would otherwise POST it again on its own
                     // cadence: the stats poller alone retried twelve times a minute while
@@ -65,14 +60,12 @@ class FrigateAuthManager private constructor(context: Context) {
                     return@withLock false
                 }
                 runCatching { performLogin(baseUrl) }
-                    .onSuccess { token ->
-                        cachedToken = token
-                        tokenIssuedAtMs = System.currentTimeMillis()
-                        lastLoginFailureMs = 0L
-                        installCookie(baseUrl, token)
-                    }
+                    .onSuccess { login.succeeded(it) }
                     .onFailure { e ->
-                        lastLoginFailureMs = System.currentTimeMillis()
+                        // An unreachable server has refused nothing. Right after a network
+                        // switch the first attempt often fails that way, and a cooldown here
+                        // would send the page load that follows to the login form.
+                        if (e !is IOException) login.refused()
                         Log.e(TAG, "Frigate login failed: ${e.message}")
                     }
                     .isSuccess
@@ -83,8 +76,8 @@ class FrigateAuthManager private constructor(context: Context) {
      * Cookie header value for out-of-band HTTP/WS calls, or null when no session is
      * available at all.
      *
-     * The session this class established is preferred. When there is none, and [baseUrl] is
-     * given, the `frigate_token` the WebView holds is used instead. A user who signed in on
+     * The session this class established on [baseUrl] is preferred. When there is none, the
+     * `frigate_token` the WebView holds for it is used instead. A user who signed in on
      * Frigate's own login page inside the app never hands us credentials to log in with, so
      * without this fallback the WebSocket presents nothing, collects 401s and reports
      * "Sign-in needed" while the camera view works perfectly (issue #25).
@@ -93,11 +86,8 @@ class FrigateAuthManager private constructor(context: Context) {
      * user opens the app again, so credentials in Settings remain the only way to keep
      * notifications working through long stretches in the background.
      */
-    fun getCookieHeader(baseUrl: String? = null): String? {
-        cachedToken?.let { return "frigate_token=$it" }
-        val url = baseUrl?.takeIf { it.isNotBlank() } ?: return null
-        return webViewToken(url)?.let { "frigate_token=$it" }
-    }
+    fun getCookieHeader(baseUrl: String): String? =
+        (logins[baseUrl].token ?: webViewToken(baseUrl))?.let { "$TOKEN_PREFIX$it" }
 
     /**
      * Read `frigate_token` out of the WebView cookie store. [CookieManager] hands back the
@@ -119,27 +109,13 @@ class FrigateAuthManager private constructor(context: Context) {
     }
 
     /**
-     * Clear any cached token. The next consumer that needs auth will re-login, without
-     * waiting out the failure cooldown: every caller of this reacts to something that
-     * makes an immediate retry meaningful (a 401 response, a profile swap, credentials
-     * the user just edited).
+     * Clear the cached tokens of every address. The next consumer that needs auth will
+     * re-login, without waiting out the failure cooldown: every caller of this reacts to
+     * something that makes an immediate retry meaningful (a 401 response, a profile swap,
+     * credentials the user just edited).
      */
     fun invalidate() {
-        cachedToken = null
-        tokenIssuedAtMs = 0L
-        lastLoginFailureMs = 0L
-    }
-
-    private fun isCurrentlyFresh(): Boolean {
-        if (cachedToken == null) return false
-        val age = System.currentTimeMillis() - tokenIssuedAtMs
-        return age < TOKEN_REFRESH_AFTER_MS
-    }
-
-    private fun isInFailureCooldown(): Boolean {
-        val since = lastLoginFailureMs
-        if (since == 0L) return false
-        return System.currentTimeMillis() - since < LOGIN_RETRY_COOLDOWN_MS
+        logins.clear()
     }
 
     private fun performLogin(baseUrl: String): String {
@@ -163,9 +139,10 @@ class FrigateAuthManager private constructor(context: Context) {
             val setCookie = response.headers("Set-Cookie")
             val raw = setCookie.firstOrNull { it.startsWith("frigate_token=") }
                 ?: error("No frigate_token in Set-Cookie")
-            rawSetCookie = raw
-            return parseCookieValue(raw, "frigate_token")
+            val token = parseCookieValue(raw, "frigate_token")
                 ?: error("frigate_token Set-Cookie line couldn't be parsed: $raw")
+            installCookie(baseUrl, raw)
+            return token
         }
     }
 
@@ -181,7 +158,7 @@ class FrigateAuthManager private constructor(context: Context) {
         return token.removePrefix(prefix)
     }
 
-    private fun installCookie(baseUrl: String, token: String) {
+    private fun installCookie(baseUrl: String, cookieLine: String) {
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
         // Pass the full Set-Cookie line through so Frigate's own attributes
@@ -189,7 +166,6 @@ class FrigateAuthManager private constructor(context: Context) {
         // `Path=/` strips flags that some Frigate auth-proxy versions check
         // before honouring the cookie on the very next request, which we'd
         // otherwise observe as an immediate redirect back to /login.
-        val cookieLine = rawSetCookie ?: "frigate_token=$token; Path=/"
         cm.setCookie(baseUrl, cookieLine)
         cm.flush()
         // The attributes are what mattered when a re-emitted cookie was rejected, so they
@@ -203,17 +179,6 @@ class FrigateAuthManager private constructor(context: Context) {
         private const val TAG = "FrigateAuthManager"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private const val TOKEN_PREFIX = "frigate_token="
-
-        /** Refresh the token proactively once a day. Frigate defaults to 24h. */
-        private val TOKEN_REFRESH_AFTER_MS = TimeUnit.HOURS.toMillis(20)
-
-        /**
-         * How long a failed login suppresses the next attempt. One minute matches the
-         * WebSocket's own reconnect backoff ceiling, so the listener still retries on
-         * roughly every reconnect cycle while high-frequency callers stop hammering an
-         * endpoint that has already refused them.
-         */
-        private val LOGIN_RETRY_COOLDOWN_MS = TimeUnit.MINUTES.toMillis(1)
 
         @Volatile
         private var INSTANCE: FrigateAuthManager? = null
