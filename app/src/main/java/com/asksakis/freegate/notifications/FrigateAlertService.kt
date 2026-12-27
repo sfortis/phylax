@@ -280,7 +280,7 @@ class FrigateAlertService : Service() {
         val request = NetworkRequest.Builder().build()
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                networkPresence.available(network)
+                synchronized(networkPresence) { networkPresence.available(network) }
                 offlineJob?.cancel()
                 // Registering replays every network that is already up. That burst lands
                 // milliseconds after onCreate, while the service is opening its very first
@@ -304,14 +304,21 @@ class FrigateAlertService : Service() {
                 offlineJob?.cancel()
                 offlineJob = scope.launch {
                     delay(OFFLINE_SETTLE_MS)
-                    if (!networkPresence.isOffline()) return@launch
-                    Log.d(TAG, "No network left; pausing the WS")
-                    pausedOffline = true
-                    wsClient.stop()
-                    wsState = FrigateWsClient.State.DISCONNECTED
-                    ServiceLifecycleLog.recordWsDisconnected(this@FrigateAlertService)
-                    updateStatusNotification("No network connection")
+                    // Under the lock, a network that returns now is either seen here or
+                    // finds the pause complete, so its reconnect is never stopped again.
+                    synchronized(networkPresence) {
+                        if (networkPresence.isOffline()) pauseSocket()
+                    }
                 }
+            }
+
+            private fun pauseSocket() {
+                Log.d(TAG, "No network left; pausing the WS")
+                pausedOffline = true
+                wsClient.stop()
+                wsState = FrigateWsClient.State.DISCONNECTED
+                ServiceLifecycleLog.recordWsDisconnected(this@FrigateAlertService)
+                updateStatusNotification("No network connection")
             }
         }
         networkCallbackRegisteredMs = System.currentTimeMillis()
