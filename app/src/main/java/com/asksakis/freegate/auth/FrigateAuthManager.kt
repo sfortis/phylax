@@ -142,7 +142,7 @@ class FrigateAuthManager private constructor(context: Context) {
             val raw = setCookie.firstOrNull { it.startsWith("frigate_token=") }
                 ?: error("No frigate_token in Set-Cookie")
             val token = parseCookieValue(raw, "frigate_token")
-                ?: error("frigate_token Set-Cookie line couldn't be parsed: $raw")
+                ?: error("frigate_token Set-Cookie line couldn't be parsed")
             // CookieManager can throw while the system WebView package is being updated. The
             // token is still good for the background callers.
             runCatching { installCookie(baseUrl, raw) }

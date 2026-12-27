@@ -38,6 +38,7 @@ import androidx.fragment.app.Fragment
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.preference.PreferenceManager
@@ -365,13 +366,13 @@ class HomeFragment : Fragment() {
 
             // If a notification tap has staged a deep-link, load that URL instead of the
             // base — otherwise the base load would overwrite the deep-link target.
-            val pending = com.asksakis.freegate.notifications.DeepLinkRouter.consumePending()
-            val target = resolveDeepLinkTarget(baseUrl, pending)
+            val target = resolveDeepLinkTarget(baseUrl, takeDeepLink())
             Log.d(TAG, "Pre-login succeeded, loading $target with session cookie")
             web.loadUrl(target)
             currentLoadedUrl = target
             preLoginDone = true
             suppressInitialLoad = false
+            reloadOnValidationSuccess = false
             // overlay stays up until onPageFinished sees the real page; that's
             // intentionally a few hundred ms more than "login ok", so users see
             // the spinner until the UI is actually painted.
@@ -582,6 +583,15 @@ class HomeFragment : Fragment() {
         return if (path.endsWith("/")) url else "$path/$rest"
     }
 
+    /**
+     * The notification link the next page load must open: a new tap, or the last one when it
+     * was followed moments ago and the page now loads again, for example from another address.
+     */
+    private fun takeDeepLink(): com.asksakis.freegate.notifications.DeepLinkRouter.Target? {
+        com.asksakis.freegate.notifications.DeepLinkRouter.consumePending()?.let(followedDeepLink::follow)
+        return followedDeepLink.recent()
+    }
+
     /** Nudge the URL observer so a staged URL actually loads after we unblock it. */
     private fun triggerDeferredInitialLoad() {
         val url = networkUtils.currentUrl.value ?: return
@@ -606,6 +616,7 @@ class HomeFragment : Fragment() {
      * avoids heuristic delays after network transitions.
      */
     private var reloadOnValidationSuccess = false
+    private val followedDeepLink = FollowedDeepLink()
 
     private fun setupUrlObserver() {
         // Observe URL changes from NetworkUtils via HomeViewModel.
@@ -714,7 +725,8 @@ class HomeFragment : Fragment() {
                     // provably reachable via the new path — trigger the WebView reload
                     // authoritatively instead of relying on any timing heuristic.
                     val target = currentEndpoint?.url ?: result.url
-                    if (reloadOnValidationSuccess && !urlLoadInProgress && !target.isNullOrEmpty()) {
+                    val canReload = !urlLoadInProgress && !suppressInitialLoad
+                    if (reloadOnValidationSuccess && canReload && !target.isNullOrEmpty()) {
                         reloadOnValidationSuccess = false
                         Log.d(TAG, "Validation SUCCESS — triggering queued reload: $target")
                         loadUrlWithConnectivityCheck(viewUrl(target))
@@ -727,7 +739,7 @@ class HomeFragment : Fragment() {
                     networkValidationInProgress = false
                     // Mode-switch reload was waiting on validation; the server is not
                     // reachable — drop the pending reload and clear the loader.
-                    if (reloadOnValidationSuccess) {
+                    if (reloadOnValidationSuccess && currentLoadedUrl != null) {
                         reloadOnValidationSuccess = false
                         Log.d(TAG, "Validation failed — cancelling queued reload")
                     }
@@ -742,14 +754,12 @@ class HomeFragment : Fragment() {
                     // and the user is looking at our connecting overlay — promote it to
                     // an error state instead of fading it out into an empty screen.
                     if (currentLoadedUrl == null) {
+                        // Nothing is on screen, so load as soon as the server answers.
+                        reloadOnValidationSuccess = true
                         showConnectingError(
                             detail = errorMsg,
                             onRetry = {
-                                showConnectingOverlay(
-                                    com.asksakis.freegate.auth.ServerProfileStore
-                                        .getInstance(requireContext())
-                                        .getActive()?.name
-                                )
+                                showConnectingOverlay(activeProfileName())
                                 homeViewModel.refreshStatus()
                             },
                         )
@@ -805,7 +815,7 @@ class HomeFragment : Fragment() {
         // upstream Internet and Frigate still works on the LAN. Use the endpoint captured
         // when we last dispatched the observer so URL and isInternal stay consistent.
         val treatAsInternal = when {
-            endpoint?.url == url -> endpoint.isInternal
+            endpoint != null && viewUrl(endpoint.url) == viewUrl(url) -> endpoint.isInternal
             else -> UrlUtils.isPrivateIpUrl(url)
         }
         val networkReady = if (treatAsInternal) {
@@ -820,56 +830,89 @@ class HomeFragment : Fragment() {
                 "anyTransport=$hasAnyTransport ready=$networkReady",
         )
 
-        _binding?.let { safeBinding ->
-            if (networkReady) {
-                viewLifecycleOwner.lifecycleScope.launch { loadWithSession(url, endpoint) }
-            } else if (retryCount < 3) {
-                val backoffTime = 1000L * (1L shl retryCount) // 1s, 2s, 4s
-                Log.d(TAG, "Scheduling retry #${retryCount + 1} in ${backoffTime}ms for $url")
-                safeBinding.webView.postDelayed({
-                    if (_binding != null && isAdded) {
-                        loadUrlWithConnectivityCheck(url, retryCount + 1, endpoint)
-                    } else {
-                        urlLoadInProgress = false
-                    }
-                }, backoffTime)
-            } else {
-                Log.d(TAG, "Max retries reached, giving up on URL: $url")
-                urlLoadInProgress = false
-                activity?.runOnUiThread {
-                }
-                pendingEndpoint?.let { queued ->
-                    pendingEndpoint = null
-                    if (queued.url != url || queued.isInternal != (endpoint?.isInternal ?: false)) {
-                        Log.d(TAG, "Draining pending endpoint after max-retry failure: $queued")
-                        loadUrlWithConnectivityCheck(queued.url)
-                    }
-                }
+        if (networkReady) {
+            viewLifecycleOwner.lifecycleScope.launch { loadWithSession(url, endpoint) }
+        } else if (retryCount < 3) {
+            val backoffTime = 1000L * (1L shl retryCount) // 1s, 2s, 4s
+            Log.d(TAG, "Scheduling retry #${retryCount + 1} in ${backoffTime}ms for $url")
+            // Bound to the view, so a retry never loads an old address into a recreated view.
+            viewLifecycleOwner.lifecycleScope.launch {
+                delay(backoffTime)
+                loadUrlWithConnectivityCheck(url, retryCount + 1, endpoint)
             }
+        } else {
+            Log.d(TAG, "Max retries reached, giving up on URL: $url")
+            urlLoadInProgress = false
+            if (!loadQueuedEndpoint(endpoint)) onNetworkNotReady(url)
         }
-        // Note: the outer `_binding == null` check is handled by the early exit at the
-        // top of this function; don't re-check here — the `?: run` form incorrectly
-        // triggered because the `let` block sometimes returns Unit-masked-as-null.
     }
-    
+
+    /**
+     * Load the endpoint that arrived while a load for [current] was running. Returns false
+     * when there is none, or when it is the same endpoint.
+     */
+    private fun loadQueuedEndpoint(current: NetworkUtils.ResolvedEndpoint?): Boolean {
+        val queued = pendingEndpoint
+        pendingEndpoint = null
+        if (queued == null || queued == current) return false
+        Log.d(TAG, "Loading the queued endpoint: $queued")
+        urlLoadInProgress = false
+        loadUrlWithConnectivityCheck(viewUrl(queued.url), endpoint = queued)
+        return true
+    }
+
+    /**
+     * The network never became usable for [url]. Load once the server answers a validation,
+     * and replace the spinner with the error card, so that the user can also retry.
+     */
+    private fun onNetworkNotReady(url: String) {
+        reloadOnValidationSuccess = true
+        val waiting = _binding?.connectingOverlay?.visibility == View.VISIBLE
+        if (currentLoadedUrl == null || waiting) {
+            showConnectingError(getString(R.string.connecting_error_unreachable)) { retryLoad(url) }
+        }
+    }
+
+    /**
+     * Retry from the error card. It skips the network check, which can drop the request and
+     * leave the user on the spinner. When the server address changed since [failedUrl]
+     * failed, the current address is loaded instead.
+     */
+    private fun retryLoad(failedUrl: String) {
+        mainFrameInErrorState = false
+        showConnectingOverlay(activeProfileName())
+        if (urlLoadInProgress) return
+        val endpoint = currentEndpoint
+        val sameServer = endpoint == null ||
+            Uri.parse(endpoint.url).authority == Uri.parse(failedUrl).authority
+        val url = if (endpoint == null || sameServer) failedUrl else viewUrl(endpoint.url)
+        urlLoadInProgress = true
+        viewLifecycleOwner.lifecycleScope.launch { loadWithSession(url, endpoint) }
+    }
+
+    private fun activeProfileName(): String? =
+        com.asksakis.freegate.auth.ServerProfileStore.getInstance(requireContext()).getActive()?.name
+
     /**
      * Load [url] once the app has a Frigate session on that address. The WebView sends the
      * session cookie only to the host that set it, so after a switch between the internal and
      * the external URL Frigate would answer with its login form. A failed login still loads
      * the page: the server may not need one, and if it does the user can sign in there.
      *
-     * An endpoint that changes while the login runs waits in [pendingEndpoint].
+     * An endpoint that changes while the login runs waits in [pendingEndpoint], and is then
+     * loaded instead of [url].
      */
     private suspend fun loadWithSession(url: String, endpoint: NetworkUtils.ResolvedEndpoint?) {
         if (endpoint != null) {
             com.asksakis.freegate.auth.FrigateAuthManager.getInstance(requireContext())
                 .ensureLoggedIn(endpoint.url)
         }
+        // Before the deep link is taken, so that it opens on the new address.
+        if (loadQueuedEndpoint(endpoint)) return
         val web = _binding?.webView ?: return
         // A notification can be tapped before the first page or while the login ran.
         val target = endpoint?.let {
-            com.asksakis.freegate.notifications.DeepLinkRouter.consumePending()
-                ?.let { pending -> resolveDeepLinkTarget(it.url.trimEnd('/'), pending) }
+            takeDeepLink()?.let { link -> resolveDeepLinkTarget(it.url.trimEnd('/'), link) }
         } ?: url
         web.loadUrl(target)
         currentLoadedUrl = target
@@ -880,17 +923,6 @@ class HomeFragment : Fragment() {
         // is redundant now. Clearing it prevents a double load when a mode-switch
         // arm collides with the validation SUCCESS callback milliseconds later.
         reloadOnValidationSuccess = false
-        // Drain any endpoint queued while this load was running — key on either
-        // URL or mode difference so a same-URL mode flip isn't swallowed.
-        pendingEndpoint?.let { queued ->
-            pendingEndpoint = null
-            val different = queued.url != endpoint?.url ||
-                queued.isInternal != endpoint?.isInternal
-            if (different) {
-                Log.d(TAG, "Draining pending endpoint after load: $queued")
-                loadUrlWithConnectivityCheck(viewUrl(queued.url))
-            }
-        }
     }
 
     private fun setupFileChooserLauncher() {
@@ -1353,20 +1385,7 @@ class HomeFragment : Fragment() {
                                 clearHistoryAfterNextLoad = true
                                 showConnectingError(
                                     detail = friendlyErrorMessage(error.errorCode),
-                                    onRetry = {
-                                        mainFrameInErrorState = false
-                                        showConnectingOverlay(
-                                            com.asksakis.freegate.auth.ServerProfileStore
-                                                .getInstance(requireContext())
-                                                .getActive()?.name
-                                        )
-                                        // Not through the network check: it can drop the request
-                                        // and leave the user on the spinner.
-                                        urlLoadInProgress = true
-                                        viewLifecycleOwner.lifecycleScope.launch {
-                                            loadWithSession(failedUrl, currentEndpoint)
-                                        }
-                                    },
+                                    onRetry = { retryLoad(failedUrl) },
                                 )
                             }
                         }
@@ -1997,7 +2016,7 @@ class HomeFragment : Fragment() {
         val url = currentEndpoint?.url ?: return
         val web = _binding?.webView ?: return
         Log.d(TAG, "Home Assistant sign-in stored; reopening through ingress")
-        web.loadUrl(viewUrl(url))
+        web.loadUrl(resolveDeepLinkTarget(url.trimEnd('/'), takeDeepLink()))
         // The notification socket paused on the HA frontend page; reconnect it now
         // instead of at the next five-minute health check.
         com.asksakis.freegate.notifications.FrigateAlertService.updateForContext(requireContext())
@@ -2056,6 +2075,7 @@ class HomeFragment : Fragment() {
             val base = networkUtils.currentUrl.value?.takeIf { it.isNotBlank() }?.trimEnd('/')
             if (web != null && base != null) {
                 com.asksakis.freegate.notifications.DeepLinkRouter.consumePending()?.let { pending ->
+                    followedDeepLink.follow(pending)
                     val target = resolveDeepLinkTarget(base, pending)
                     Log.d(TAG, "Following notification deep-link (warm) to $target")
                     web.loadUrl(target)
@@ -2113,6 +2133,7 @@ class HomeFragment : Fragment() {
         currentLoadedEndpoint = null
         urlLoadInProgress = false
         preLoginDone = false
+        followedDeepLink.clear()
         // Arm the back-stack reset — onPageFinished for the next load clears
         // the WebView's history so the user can't back-gesture into the
         // previous server's pages.

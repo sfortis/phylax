@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
@@ -60,8 +61,17 @@ class LoginStatesTest {
 
     @Test
     fun `an unreachable server does not start the cooldown`() {
+        logins[EXTERNAL].failed(ConnectException("unreachable"))
+
+        assertFalse(logins[EXTERNAL].isCoolingDown())
+    }
+
+    @Test
+    fun `a timeout holds back only the callers that waited for it`() {
         logins[EXTERNAL].failed(SocketTimeoutException("connect timed out"))
 
+        assertTrue(logins[EXTERNAL].isCoolingDown())
+        clock += TimeUnit.SECONDS.toMillis(2)
         assertFalse(logins[EXTERNAL].isCoolingDown())
     }
 
