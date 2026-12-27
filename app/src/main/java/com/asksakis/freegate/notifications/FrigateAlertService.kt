@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
@@ -29,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -70,6 +70,10 @@ class FrigateAlertService : Service() {
 
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val networkPresence = NetworkPresence<Network> { connectivityManager?.carriesTraffic(it) == true }
+    private var offlineJob: Job? = null
+    /** True while the socket is stopped because the phone has no network. */
+    @Volatile private var pausedOffline = false
     @Volatile private var lastReconnectKickMs: Long = 0L
     @Volatile private var networkCallbackRegisteredMs: Long = 0L
 
@@ -276,12 +280,38 @@ class FrigateAlertService : Service() {
         val request = NetworkRequest.Builder().build()
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                networkPresence.available(network)
+                offlineJob?.cancel()
                 // Registering replays every network that is already up. That burst lands
                 // milliseconds after onCreate, while the service is opening its very first
                 // socket, so treating it as a transition would tear down the handshake and
                 // start another one. Only later callbacks are real changes.
                 if (System.currentTimeMillis() - networkCallbackRegisteredMs < REGISTRATION_SETTLE_MS) return
                 kickReconnect("network available")
+            }
+
+            // The request matches only networks below a VPN, never the VPN itself.
+            override fun onLost(network: Network) {
+                if (networkPresence.lost(network)) pauseWhenStillOffline()
+            }
+
+            /**
+             * Stop the socket and say so when the phone stays without a network. The short wait
+             * skips the gap of a Wi-Fi to mobile handover. [kickReconnect] starts it again.
+             */
+            private fun pauseWhenStillOffline() {
+                acquireBrief()
+                offlineJob?.cancel()
+                offlineJob = scope.launch {
+                    delay(OFFLINE_SETTLE_MS)
+                    if (!networkPresence.isOffline()) return@launch
+                    Log.d(TAG, "No network left; pausing the WS")
+                    pausedOffline = true
+                    wsClient.stop()
+                    wsState = FrigateWsClient.State.DISCONNECTED
+                    ServiceLifecycleLog.recordWsDisconnected(this@FrigateAlertService)
+                    updateStatusNotification("No network connection")
+                }
             }
         }
         networkCallbackRegisteredMs = System.currentTimeMillis()
@@ -320,7 +350,9 @@ class FrigateAlertService : Service() {
 
     private fun kickReconnect(reason: String) {
         val now = System.currentTimeMillis()
-        if (now - lastReconnectKickMs < RECONNECT_KICK_THROTTLE_MS) return
+        // A paused socket has no retry loop of its own, so its restart is never throttled.
+        if (!pausedOffline && now - lastReconnectKickMs < RECONNECT_KICK_THROTTLE_MS) return
+        pausedOffline = false
         lastReconnectKickMs = now
         val url = lastBaseUrl ?: return
         // Reconnect (TLS handshake + WS upgrade) needs the CPU up to completion.
@@ -847,6 +879,9 @@ class FrigateAlertService : Service() {
         // How long after registering the network callback its onAvailable calls are
         // treated as the replay of already-connected networks rather than a transition.
         private const val REGISTRATION_SETTLE_MS = 2_000L
+
+        /** How long the phone must be without a network before the socket is paused. */
+        private const val OFFLINE_SETTLE_MS = 3_000L
 
         /** Epoch millis of the newest review we've seen — the reconnect catch-up watermark. */
         const val PREF_LAST_SEEN_REVIEW_TS = "notify_last_seen_review_ts"

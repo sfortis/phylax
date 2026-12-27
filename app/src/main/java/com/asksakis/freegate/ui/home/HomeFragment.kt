@@ -553,11 +553,11 @@ class HomeFragment : Fragment() {
         pending: com.asksakis.freegate.notifications.DeepLinkRouter.Target?,
     ): String = when (pending) {
         is com.asksakis.freegate.notifications.DeepLinkRouter.Target.Review ->
-            "$baseUrl/review?id=${pending.reviewId}"
+            "$baseUrl/review?id=${Uri.encode(pending.reviewId)}"
         is com.asksakis.freegate.notifications.DeepLinkRouter.Target.Event ->
-            "$baseUrl/explore?event_id=${pending.eventId}"
+            "$baseUrl/explore?event_id=${Uri.encode(pending.eventId)}"
         is com.asksakis.freegate.notifications.DeepLinkRouter.Target.MotionRecording ->
-            "$baseUrl/review?timestamp=${pending.camera}_${pending.timestampSec}"
+            "$baseUrl/review?timestamp=${Uri.encode(pending.camera)}_${pending.timestampSec}"
         is com.asksakis.freegate.notifications.DeepLinkRouter.Target.Camera ->
             "${viewUrl(baseUrl)}#${Uri.encode(pending.camera)}"
         null -> viewUrl(baseUrl)
@@ -588,8 +588,9 @@ class HomeFragment : Fragment() {
      * was followed moments ago and the page now loads again, for example from another address.
      */
     private fun takeDeepLink(): com.asksakis.freegate.notifications.DeepLinkRouter.Target? {
-        com.asksakis.freegate.notifications.DeepLinkRouter.consumePending()?.let(followedDeepLink::follow)
-        return followedDeepLink.recent()
+        com.asksakis.freegate.notifications.DeepLinkRouter.consumePending()
+            ?.let { followedDeepLink.follow(it, activeProfileId()) }
+        return followedDeepLink.recent(activeProfileId())
     }
 
     /** Nudge the URL observer so a staged URL actually loads after we unblock it. */
@@ -889,6 +890,9 @@ class HomeFragment : Fragment() {
         urlLoadInProgress = true
         viewLifecycleOwner.lifecycleScope.launch { loadWithSession(url, endpoint) }
     }
+
+    private fun activeProfileId(): String? =
+        com.asksakis.freegate.auth.ServerProfileStore.getInstance(requireContext()).getActiveId()
 
     private fun activeProfileName(): String? =
         com.asksakis.freegate.auth.ServerProfileStore.getInstance(requireContext()).getActive()?.name
@@ -1233,11 +1237,8 @@ class HomeFragment : Fragment() {
                     // Save the URL for restoration if WebView gets cleared. Ignore the
                     // Chromium error page (`chrome-error://…`) — letting it overwrite
                     // currentLoadedUrl breaks the observer's mode-switch detection.
-                    if (!url.isNullOrEmpty() &&
-                        url != "about:blank" &&
-                        !url.startsWith("chrome-error:") &&
-                        !url.startsWith("data:")
-                    ) {
+                    // A page that failed also finishes, under its own address.
+                    if (!mainFrameInErrorState && url?.startsWith("http") == true) {
                         if (currentLoadedUrl != url) {
                             Log.d(TAG, "Page finished loading and URL saved: $url")
                             currentLoadedUrl = url
@@ -1323,11 +1324,9 @@ class HomeFragment : Fragment() {
                                 return
                             }
                             
-                            // Check if the error is for the main page
-                            val isMainFrameError = request.isForMainFrame || 
-                                (currentLoadedUrl != null && request.url.toString().startsWith(currentLoadedUrl!!))
-                            
-                            if (isMainFrameError) {
+                            // Only the page itself: a single API request that times out after a
+                            // short outage must not replace the page the user is looking at.
+                            if (request.isForMainFrame) {
                                 Log.d(TAG, "Critical page-loading error: ${error.errorCode}")
 
                                 if (error.errorCode == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE) {
@@ -2075,7 +2074,7 @@ class HomeFragment : Fragment() {
             val base = networkUtils.currentUrl.value?.takeIf { it.isNotBlank() }?.trimEnd('/')
             if (web != null && base != null) {
                 com.asksakis.freegate.notifications.DeepLinkRouter.consumePending()?.let { pending ->
-                    followedDeepLink.follow(pending)
+                    followedDeepLink.follow(pending, activeProfileId())
                     val target = resolveDeepLinkTarget(base, pending)
                     Log.d(TAG, "Following notification deep-link (warm) to $target")
                     web.loadUrl(target)
@@ -2133,7 +2132,6 @@ class HomeFragment : Fragment() {
         currentLoadedEndpoint = null
         urlLoadInProgress = false
         preLoginDone = false
-        followedDeepLink.clear()
         // Arm the back-stack reset — onPageFinished for the next load clears
         // the WebView's history so the user can't back-gesture into the
         // previous server's pages.

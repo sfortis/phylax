@@ -13,25 +13,24 @@ class FollowedDeepLinkTest {
 
     @Test
     fun `a link opens again when the address changes soon after the tap`() {
-        followed.follow(review)
+        followed.follow(review, "home")
         clock += 59_000
 
-        assertEquals(review, followed.recent())
+        assertEquals(review, followed.recent("home"))
     }
 
     @Test
     fun `an old link does not open again`() {
-        followed.follow(review)
+        followed.follow(review, "home")
         clock += 60_000
 
-        assertNull(followed.recent())
+        assertNull(followed.recent("home"))
     }
 
     @Test
-    fun `a server change forgets the link`() {
-        followed.follow(review)
-        followed.clear()
+    fun `a link of another server does not open`() {
+        followed.follow(review, "home")
 
-        assertNull(followed.recent())
+        assertNull(followed.recent("cabin"))
     }
 }

@@ -13,19 +13,21 @@ import com.asksakis.freegate.notifications.DeepLinkRouter
 internal class FollowedDeepLink(private val now: () -> Long = SystemClock::elapsedRealtime) {
 
     private var target: DeepLinkRouter.Target? = null
+    private var serverId: String? = null
     private var followedAtMs = 0L
 
-    fun follow(target: DeepLinkRouter.Target) {
+    fun follow(target: DeepLinkRouter.Target, serverId: String?) {
         this.target = target
+        this.serverId = serverId
         followedAtMs = now()
     }
 
-    /** The last followed link, or null when there is none or it is too old to open again. */
-    fun recent(): DeepLinkRouter.Target? = target?.takeIf { now() - followedAtMs < REOPEN_WINDOW_MS }
-
-    fun clear() {
-        target = null
-    }
+    /**
+     * The last followed link, or null when there is none, when it is too old to open again,
+     * or when it belongs to a server other than [serverId].
+     */
+    fun recent(serverId: String?): DeepLinkRouter.Target? =
+        target?.takeIf { serverId == this.serverId && now() - followedAtMs < REOPEN_WINDOW_MS }
 
     private companion object {
         /** Long enough for an unreachable address to time out and the other one to take over. */
