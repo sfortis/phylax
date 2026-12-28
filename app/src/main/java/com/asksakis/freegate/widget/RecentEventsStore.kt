@@ -2,6 +2,7 @@ package com.asksakis.freegate.widget
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,7 +18,9 @@ class RecentEventsStore(context: Context) {
 
     fun events(): List<WidgetStore.LastEvent> {
         val raw = prefs.getString(KEY_EVENTS, null) ?: return emptyList()
-        return runCatching { decode(raw) }.getOrDefault(emptyList())
+        return runCatching { decode(raw) }
+            .onFailure { Log.w(TAG, "Stored events are unreadable: ${it.javaClass.simpleName}") }
+            .getOrDefault(emptyList())
     }
 
     /**
@@ -43,6 +46,7 @@ class RecentEventsStore(context: Context) {
 
     companion object {
         const val MAX_EVENTS = 10
+        private const val TAG = "RecentEventsStore"
         private const val KEY_EVENTS = "recent_events"
         private const val IMAGE_PREFIX = "recent_"
 

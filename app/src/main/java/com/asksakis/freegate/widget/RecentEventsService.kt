@@ -2,6 +2,7 @@ package com.asksakis.freegate.widget
 
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
 import com.asksakis.freegate.R
@@ -19,6 +20,7 @@ class RecentEventsService : RemoteViewsService() {
 
         override fun onDataSetChanged() {
             events = RecentEventsStore(context).events()
+            Log.d(TAG, "List loaded with ${events.size} events")
         }
 
         override fun onDestroy() {
@@ -62,6 +64,8 @@ class RecentEventsService : RemoteViewsService() {
     }
 
     private companion object {
+        const val TAG = "RecentEventsWidget"
+
         /** The row picture is 96 by 54 dp: a 16:9 frame. */
         const val THUMBNAIL_RATIO = 16f / 9f
 

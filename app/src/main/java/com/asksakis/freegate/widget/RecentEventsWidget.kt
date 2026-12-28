@@ -45,11 +45,13 @@ class RecentEventsWidget : AppWidgetProvider() {
             manager.notifyAppWidgetViewDataChanged(widgetId, R.id.widget_list)
         }
 
+        /**
+         * Sends the complete widget, not only a data change: a launcher that lost its
+         * connection to the list gets the adapter again.
+         */
         fun updateAll(context: Context) {
-            val ids = HomeWidgets.widgetIds(context, RecentEventsWidget::class.java)
-            if (ids.isNotEmpty()) {
-                AppWidgetManager.getInstance(context).notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
-            }
+            val manager = AppWidgetManager.getInstance(context)
+            HomeWidgets.widgetIds(context, RecentEventsWidget::class.java).forEach { render(context, manager, it) }
         }
 
         /**

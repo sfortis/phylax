@@ -3,6 +3,7 @@ package com.asksakis.freegate.widget
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
+import android.os.Bundle
 import android.os.SystemClock
 import android.widget.RemoteViews
 import com.asksakis.freegate.R
@@ -24,6 +25,15 @@ class ServerStatsWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, appWidgetIds: IntArray) {
         appWidgetIds.forEach { render(context, manager, it) }
         WidgetRefreshWorker.updateSchedule(context)
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        manager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle,
+    ) {
+        render(context, manager, appWidgetId)
     }
 
     override fun onEnabled(context: Context) {
@@ -111,6 +121,7 @@ class ServerStatsWidget : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_gpu, percent(status?.gpuPercent))
             views.setTextViewText(R.id.widget_mem, percent(status?.memoryPercent))
             views.setTextViewText(R.id.widget_inference, inference(status?.inferenceMs))
+            ServerStatsSpacing.apply(context, views, manager.getAppWidgetOptions(widgetId))
             manager.updateAppWidget(widgetId, views)
         }
 

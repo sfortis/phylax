@@ -70,7 +70,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="3dp"
             android:ellipsize="end"
-            android:maxLines="2"
+            android:maxLines="1"
             android:textColor="@color/widget_on_surface_variant"
             android:textSize="13sp" />
     </LinearLayout>

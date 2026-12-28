@@ -47,4 +47,11 @@ class WidgetHelpersTest {
         assertEquals(180, WidgetRefreshWorker.minutesForStep(33))
         assertEquals(null, WidgetRefreshWorker.minutesForStep(WidgetRefreshWorker.REFRESH_OFF_STEP))
     }
+
+    @Test
+    fun `server status is compact only when the full spacing does not fit`() {
+        assertEquals(true, ServerStatsSpacing.isCompact(heightDp = 105, fontScale = 1.15f))
+        assertEquals(false, ServerStatsSpacing.isCompact(heightDp = 220, fontScale = 1.15f))
+        assertEquals(false, ServerStatsSpacing.isCompact(heightDp = 0, fontScale = 1f))
+    }
 }
